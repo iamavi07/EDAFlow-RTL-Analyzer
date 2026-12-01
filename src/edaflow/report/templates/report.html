@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>EDAFlow – Design Analysis: {{ design.name }}</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; margin: 0; background: #f8fafc; color: #0f172a; }
+  header { background: #0f172a; color: #fff; padding: 22px 40px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header .sub { color: #cbd5e1; font-size: 13px; margin-top: 4px; }
+  main { padding: 20px 40px 40px; max-width: 1100px; }
+  h2 { font-size: 17px; border-bottom: 2px solid #e2e8f0; padding-bottom: 5px; margin-top: 32px; }
+  .status { display: inline-block; padding: 6px 12px; border-radius: 6px; font-weight: 600; margin: 12px 0; }
+  .status.ok { background: #dcfce7; color: #166534; } .status.warn { background: #fef3c7; color: #92400e; } .status.err { background: #fee2e2; color: #991b1b; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin: 14px 0; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; }
+  .card .v { font-size: 26px; font-weight: 600; } .card .k { font-size: 12px; color: #64748b; }
+  .v.err { color: #dc2626; } .v.warn { color: #d97706; }
+  table { border-collapse: collapse; width: 100%; background: #fff; font-size: 13px; }
+  th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #f1f5f9; }
+  pre { background: #fff; border: 1px solid #e2e8f0; padding: 12px; font-size: 12px; overflow: auto; }
+  .issue { background: #fff; border: 1px solid #e2e8f0; border-left: 5px solid #94a3b8; border-radius: 6px; padding: 10px 14px; margin: 10px 0; }
+  .issue.error { border-left-color: #dc2626; } .issue.warning { border-left-color: #d97706; } .issue.info { border-left-color: #2563eb; }
+  .issue .sev { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+  .issue.error .sev { color: #dc2626; } .issue.warning .sev { color: #d97706; } .issue.info .sev { color: #2563eb; }
+  .issue .title { font-weight: 600; font-size: 15px; margin: 2px 0; }
+  .issue .where { color: #475569; font-size: 13px; }
+  .issue .msg { margin-top: 6px; } .issue .fix { margin-top: 4px; font-size: 12px; color: #64748b; }
+  .muted { color: #64748b; font-size: 12px; }
+  footer { padding: 20px 40px; color: #64748b; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>EDAFlow – Design Analysis</h1>
+  <div class="sub">Design <b>{{ design.name }}</b> · Top-level module <b>{{ design.top }}</b> · Yosys {{ design.yosys_version.split(' ')[0] }} · {{ generated }}</div>
+</header>
+<main>
+
+<div class="status {% if r.errors %}err{% elif r.warnings %}warn{% else %}ok{% endif %}">{{ r.status }}</div>
+
+<div class="cards">
+  <div class="card"><div class="v">{{ stats.modules }}</div><div class="k">Modules</div></div>
+  <div class="card"><div class="v">{{ stats.ports }}</div><div class="k">Ports</div></div>
+  <div class="card"><div class="v">{{ stats.signals }}</div><div class="k">Signals</div></div>
+  <div class="card"><div class="v">{{ stats.module_instances }}</div><div class="k">Instances</div></div>
+  <div class="card"><div class="v err">{{ r.errors|length }}</div><div class="k">Structural errors</div></div>
+  <div class="card"><div class="v warn">{{ r.warnings|length }}</div><div class="k">Warnings</div></div>
+</div>
+
+<h2>1. Design overview</h2>
+<table>
+  <tr><th>Design parameter</th><th>Result</th></tr>
+  {% for k, v in summary_rows %}<tr><td>{{ k }}</td><td>{{ v }}</td></tr>{% endfor %}
+  <tr><td>Unconnected instance ports</td><td>{{ r.counts_by_check.get('UNCONNECTED_PORT', 0) }}</td></tr>
+</table>
+<p class="muted">Source files: {% for f in design.source_files %}<code>{{ f }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+
+<h2>2. Design hierarchy</h2>
+<pre>{{ r.hierarchy_text }}</pre>
+{% if hierarchy_svg %}<div>{{ hierarchy_svg|safe }}</div>{% endif %}
+<table style="margin-top:10px">
+  <tr><th>Module</th><th>Defined</th><th>Direct instances</th><th>Count under top</th><th>Child modules</th></tr>
+  {% for u in usage %}<tr><td>{{ u.module }}</td><td>{{ 'yes' if u.defined else 'no (black box)' }}</td><td>{{ u.direct_instances }}</td><td>{{ u.flattened_count }}</td><td>{{ u.children }}</td></tr>{% endfor %}
+</table>
+
+<h2>3. Modules</h2>
+<table>
+  <tr><th>Module</th><th>Inputs</th><th>Outputs</th><th>Internal wires</th><th>Instances</th><th>Flip-flop bits</th><th>Children</th></tr>
+  {% for m in stats.per_module %}<tr><td><b>{{ m.module }}</b></td><td>{{ m.inputs }}</td><td>{{ m.outputs }}</td><td>{{ m.internal_wires }}</td><td>{{ m.instances }}</td><td>{{ m.registers }}</td><td>{{ m.children }}</td></tr>{% endfor %}
+</table>
+{% for m in design.defined_modules %}
+<h3 style="font-size:14px;margin-top:18px">{{ m.name }} <span class="muted">{{ m.file or '' }}{% if m.line %}:{{ m.line }}{% endif %}</span></h3>
+<table>
+  <tr><th>Port</th><th>Direction</th><th>Width</th></tr>
+  {% for p in m.ports %}<tr><td>{{ p.name }}</td><td>{{ p.direction }}</td><td>{{ p.width }}</td></tr>{% endfor %}
+</table>
+{% if m.internal_nets %}<p class="muted">Internal signals: {% for n in m.internal_nets %}{{ n.name }}{% if n.width > 1 %}[{{ n.width - 1 }}:0]{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+{% if m.user_instances %}
+<table style="margin-top:6px">
+  <tr><th>Instance</th><th>Module</th><th>Connections</th></tr>
+  {% for i in m.user_instances %}<tr><td>{{ i.name }}</td><td>{{ i.module_type }}</td><td>{% for pin, bits in i.connections.items() %}.{{ pin }}({% if bits %}{{ m.describe_bit(bits[0]) if bits|length == 1 else m.names_of_bit(bits[0])|join('/') }}{% endif %}) {% endfor %}</td></tr>{% endfor %}
+</table>{% endif %}
+{% endfor %}
+
+<h2>4. Connectivity analysis</h2>
+<p>{{ r.errors|length }} structural error(s), {{ r.warnings|length }} warning(s), {{ r.infos|length }} note(s).</p>
+<table>
+  <tr><th>Check</th><th>Findings</th></tr>
+  <tr><td>A. Unconnected ports</td><td>{{ r.counts_by_check.get('UNCONNECTED_PORT', 0) }}</td></tr>
+  <tr><td>B. Potential undriven nets</td><td>{{ r.counts_by_check.get('UNDRIVEN_NET', 0) }}</td></tr>
+  <tr><td>C. Multiple drivers</td><td>{{ r.counts_by_check.get('MULTIPLE_DRIVERS', 0) }}</td></tr>
+  <tr><td>D. Unused signals</td><td>{{ r.counts_by_check.get('UNUSED_SIGNAL', 0) }}</td></tr>
+</table>
+<h3 style="font-size:14px">Detected issues</h3>
+{% if not issues %}<p>No connectivity issues detected.</p>{% endif %}
+{% for i in issues %}
+<div class="issue {{ i.severity }}">
+  <div class="sev">{{ i.severity }}</div>
+  <div class="title">{{ i.title }}</div>
+  <div class="where">{{ i.label() }}{% if i.location %} · {{ i.location }}{% endif %}</div>
+  <div class="msg">{{ i.message }}</div>
+  <div class="fix">Suggested action: {{ i.suggestion }}</div>
+</div>
+{% endfor %}
+{% if design.yosys_check %}
+<p class="muted">Cross-reference – Yosys <code>check</code> reported: {% for w in design.yosys_check|unique %}{{ w }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+{% endif %}
+
+</main>
+<footer>Generated by EDAFlow {{ version }} from the Yosys-elaborated netlist. These are structural checks on supported constructs; uncertain conditions are labelled as warnings, not definite errors.</footer>
+</body>
+</html>

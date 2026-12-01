@@ -1,0 +1,105 @@
+"""PDF report with ReportLab (optional dependency)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from io import BytesIO
+from pathlib import Path
+from typing import Union
+
+from edaflow import __version__
+from edaflow.pipeline import AnalysisResult
+
+try:
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, Preformatted, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    PDF_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    PDF_AVAILABLE = False
+
+_SEV = {"error": "#dc2626", "warning": "#d97706", "info": "#2563eb"}
+
+
+def _esc(v) -> str:
+    return str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def build_pdf(result: AnalysisResult) -> bytes:
+    if not PDF_AVAILABLE:
+        raise RuntimeError("ReportLab is not installed: pip install reportlab")
+    ss = getSampleStyleSheet()
+    cell = ParagraphStyle("cell", parent=ss["BodyText"], fontSize=8, leading=10)
+    small = ParagraphStyle("small", parent=ss["BodyText"], fontSize=8, textColor=colors.grey)
+    mono = ParagraphStyle("mono", parent=ss["Code"], fontSize=7.5, leading=9)
+
+    def table(rows, widths=None):
+        data = [[Paragraph(f"<b>{_esc(c)}</b>" if r == 0 else _esc(c), cell) for c in row] for r, row in enumerate(rows)]
+        t = Table(data, colWidths=widths, repeatRows=1)
+        t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#cbd5e1")),
+                               ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e2e8f0")),
+                               ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        return t
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm, topMargin=16 * mm,
+                            bottomMargin=16 * mm, title=f"EDAFlow - Design Analysis: {result.design.name}")
+    W = doc.width
+    d, s = result.design, result.statistics
+    story = [Paragraph("EDAFlow – Design Analysis", ss["Title"]),
+             Paragraph(f"Design <b>{_esc(d.name)}</b> · Top-level module <b>{_esc(d.top)}</b> · "
+                       f"{datetime.now():%Y-%m-%d %H:%M}", small),
+             Paragraph(f"<b>{_esc(result.status)}</b>", ss["BodyText"]), Spacer(1, 4 * mm)]
+
+    cards = [["Modules", "Ports", "Signals", "Instances", "Structural errors", "Warnings"],
+             [s.modules, s.ports, s.signals, s.module_instances, len(result.errors), len(result.warnings)]]
+    story += [table(cards), Spacer(1, 5 * mm)]
+
+    story.append(Paragraph("1. Design overview", ss["Heading2"]))
+    rows = [["Design parameter", "Result"]] + [[k, v] for k, v in s.summary_rows()]
+    rows.append(["Unconnected instance ports", result.counts_by_check.get("UNCONNECTED_PORT", 0)])
+    story.append(table(rows, [W * 0.55, W * 0.45]))
+
+    story.append(Paragraph("2. Design hierarchy", ss["Heading2"]))
+    lines = result.hierarchy_text.splitlines()
+    story.append(Preformatted("\n".join(lines[:80]) + ("\n..." if len(lines) > 80 else ""), mono))
+
+    story.append(Paragraph("3. Modules", ss["Heading2"]))
+    rows = [["Module", "Inputs", "Outputs", "Internal wires", "Instances", "FF bits", "Children"]]
+    rows += [[m["module"], m["inputs"], m["outputs"], m["internal_wires"], m["instances"], m["registers"],
+              m["children"]] for m in s.per_module]
+    story.append(table(rows, [W * 0.22, W * 0.09, W * 0.09, W * 0.13, W * 0.11, W * 0.09, W * 0.27]))
+
+    story.append(Paragraph("4. Connectivity analysis", ss["Heading2"]))
+    story.append(Paragraph(f"{len(result.errors)} structural error(s), {len(result.warnings)} warning(s), "
+                           f"{len(result.infos)} note(s).", ss["BodyText"]))
+    rows = [["Check", "Findings"],
+            ["A. Unconnected ports", result.counts_by_check.get("UNCONNECTED_PORT", 0)],
+            ["B. Potential undriven nets", result.counts_by_check.get("UNDRIVEN_NET", 0)],
+            ["C. Multiple drivers", result.counts_by_check.get("MULTIPLE_DRIVERS", 0)],
+            ["D. Unused signals", result.counts_by_check.get("UNUSED_SIGNAL", 0)]]
+    story += [table(rows, [W * 0.6, W * 0.4]), Spacer(1, 3 * mm), Paragraph("Detected issues", ss["Heading3"])]
+    if not result.issues:
+        story.append(Paragraph("No connectivity issues detected.", ss["BodyText"]))
+    for i in result.issues:
+        story.append(Paragraph(f"<font color='{_SEV[i.severity]}'><b>{i.severity.upper()}</b></font> &nbsp; "
+                               f"<b>{_esc(i.title)}</b><br/>{_esc(i.label())}"
+                               f"{' · ' + _esc(i.location) if i.location else ''}<br/>{_esc(i.message)}<br/>"
+                               f"<font color='grey' size='7'>Suggested action: {_esc(i.suggestion)}</font>", cell))
+        story.append(Spacer(1, 2 * mm))
+
+    story.append(Spacer(1, 5 * mm))
+    story.append(Paragraph(f"Generated by EDAFlow {__version__} from the Yosys-elaborated netlist. Structural checks on "
+                           "supported constructs; uncertain conditions are labelled as warnings.", small))
+    doc.build(story)
+    return buf.getvalue()
+
+
+def write_pdf_report(result: AnalysisResult, path: Union[str, Path]) -> Path:
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(build_pdf(result))
+    return out
